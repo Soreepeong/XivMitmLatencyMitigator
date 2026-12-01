@@ -8,7 +8,7 @@ import socket
 import subprocess
 import sys
 
-from arguments import build_icmp_config, load_arguments
+from arguments import build_ecmp_config, build_icmp_config, load_arguments
 from bootstrap import get_listen_sockaddrs, get_setuidgid, read_ffxiv_bytes, setup_cleanup_file, \
     wait_for_child_shutdown
 from connections.manager import ConnectionManager
@@ -36,6 +36,7 @@ def __main__() -> int:
             raise RuntimeError("This script only runs on Linux.")
 
         icmp_config = build_icmp_config(args)
+        ecmp_config = build_ecmp_config(args)
 
         download_exes(*args.ffxiv_exe_urls)
         definitions = get_definitions(args)
@@ -125,6 +126,7 @@ def __main__() -> int:
                 definitions,
             ),
             icmp_config,
+            ecmp_config,
         ).serve_forever())
         return 0
     except SubprocessFailedError as e:

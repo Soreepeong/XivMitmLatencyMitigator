@@ -24,6 +24,17 @@ class FindBestInterfaceConfig:
     cache_ttl: float = 30.0
 
 
+@dataclasses.dataclass
+class EcmpProbeConfig:
+    interfaces: frozenset[str] = dataclasses.field(default_factory=frozenset)
+    attempts: int = 6
+
+    def attempts_for(self, iface: str | None) -> int:
+        if iface is not None and self.attempts > 1 and iface in self.interfaces:
+            return self.attempts
+        return 1
+
+
 def get_default_route_interfaces() -> list[str]:
     interfaces = set()
     proc_route_path = "/proc/net/route"

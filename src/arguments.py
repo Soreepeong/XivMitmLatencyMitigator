@@ -3,7 +3,7 @@ import dataclasses
 import json
 import os
 
-from utils.icmp_race import FindBestInterfaceConfig
+from utils.icmp_race import EcmpProbeConfig, FindBestInterfaceConfig
 
 
 @dataclasses.dataclass
@@ -26,6 +26,8 @@ class ArgumentTuple:
     icmp_penalties: list[str] = dataclasses.field(default_factory=list)
     icmp_debug: bool = False
     icmp_cache_ttl: float = 30.0
+    ecmp_probe_interfaces: list[str] = dataclasses.field(default_factory=list)
+    ecmp_probe_attempts: int = 6
     mitigate_dry_run: bool = False
     working_directory: str = ""
     dummy_addr4: str = "0.0.0.0"
@@ -132,6 +134,19 @@ def build_icmp_config(args: ArgumentTuple) -> FindBestInterfaceConfig:
     )
 
 
+def build_ecmp_config(args: ArgumentTuple) -> EcmpProbeConfig:
+    if args.ecmp_probe_attempts < 1:
+        raise ValueError("ecmp_probe_attempts must be at least 1.")
+    groups = args.interface_groups()
+    resolved: set[str] = set()
+    for name in args.ecmp_probe_interfaces:
+        if name in groups:
+            resolved.update(groups[name])
+        else:
+            resolved.add(name)
+    return EcmpProbeConfig(interfaces=frozenset(resolved), attempts=args.ecmp_probe_attempts)
+
+
 def load_arguments() -> ArgumentTuple:
     parser = argparse.ArgumentParser("XivMitmLatencyMitigator",
                                      description="https://github.com/Soreepeong/XivMitmLatencyMitigator")
@@ -188,6 +203,13 @@ def load_arguments() -> ArgumentTuple:
                         help="Seconds to cache the chosen best interface per destination IP, so a "
                              "session's multiple connections to one server reuse a single measurement. "
                              "0 disables caching.")
+    parser.add_argument("--ecmp-probe-interface", action="append",
+                        dest="cli_ecmp_probe_interfaces", default=[],
+                        help="Enable parallel TCP source-port ECMP racing on the given interface or "
+                             "upstream interface group name. May be specified multiple times.")
+    parser.add_argument("--ecmp-probe-attempts", action="store", type=int,
+                        dest="ecmp_probe_attempts", default=defaults.ecmp_probe_attempts,
+                        help="Number of parallel TCP connect attempts per ECMP-probed interface.")
     parser.add_argument("-d", "--directory", action="store",
                         dest="working_directory", default=defaults.working_directory,
                         help="Directory to look for and store supporting files.")
@@ -250,6 +272,8 @@ def load_arguments() -> ArgumentTuple:
     parsed["targets"] = _merge_targets(defaults.targets, parsed.pop("cli_targets"))
     parsed["upstream_interfaces"] = _merge_interfaces(
         defaults.upstream_interfaces, parsed.pop("cli_upstream_interfaces"))
+    parsed["ecmp_probe_interfaces"] = list(defaults.ecmp_probe_interfaces) + list(
+        parsed.pop("cli_ecmp_probe_interfaces"))
     args = ArgumentTuple(**parsed)
 
     if args.working_directory == "":
