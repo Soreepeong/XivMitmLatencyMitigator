@@ -66,20 +66,22 @@ async def _race_connect(destination: tuple, interfaces: list[str | None],
                         sock.close()
 
 
-# Most recently measured best interface per destination IP, with a single-flight guard. The game
-# opens multiple near-simultaneous connections to one server IP; this lets them share a single ICMP
-# probe (instead of each paying the full measurement cost) and ensures they pick the same interface.
+# Most recently measured best interface per target group (falling back to destination IP for
+# unmatched targets), with a single-flight guard so concurrent connections to the same target group
+# share one ICMP probe and pick the same interface.
 _best_iface_cache: dict[str, tuple[str, float]] = {}
 _best_iface_inflight: dict[str, "asyncio.Task[str]"] = {}
 
 
 async def _measure_best_interface(destination_ip: str, interfaces: list[str],
-                                  icmp_config: "FindBestInterfaceConfig") -> str:
-    cached = _best_iface_cache.get(destination_ip)
+                                  icmp_config: "FindBestInterfaceConfig",
+                                  cache_key: str | None = None) -> str:
+    key = cache_key if cache_key is not None else destination_ip
+    cached = _best_iface_cache.get(key)
     if cached is not None and cached[1] > time.monotonic():
         return cached[0]
 
-    task = _best_iface_inflight.get(destination_ip)
+    task = _best_iface_inflight.get(key)
     if task is None:
         async def _run() -> str:
             best = await find_best_interface(
@@ -90,16 +92,16 @@ async def _measure_best_interface(destination_ip: str, interfaces: list[str],
                 debug=icmp_config.debug,
             )
             if icmp_config.cache_ttl > 0:
-                _best_iface_cache[destination_ip] = (best, time.monotonic() + icmp_config.cache_ttl)
+                _best_iface_cache[key] = (best, time.monotonic() + icmp_config.cache_ttl)
             return best
 
         def _cleanup(finished: "asyncio.Task[str]") -> None:
-            _best_iface_inflight.pop(destination_ip, None)
+            _best_iface_inflight.pop(key, None)
             if not finished.cancelled():
                 finished.exception()  # retrieve so a shared probe failure does not warn at GC time
 
         task = asyncio.ensure_future(_run())
-        _best_iface_inflight[destination_ip] = task
+        _best_iface_inflight[key] = task
         task.add_done_callback(_cleanup)
 
     # Shield so a single cancelled connection does not abort the probe shared with the others.
@@ -108,7 +110,8 @@ async def _measure_best_interface(destination_ip: str, interfaces: list[str],
 
 async def connect_racing(destination: tuple, interfaces: list[str],
                          icmp_config: "FindBestInterfaceConfig | None" = None,
-                         ecmp_config: EcmpProbeConfig | None = None) -> tuple[str, socket.socket]:
+                         ecmp_config: EcmpProbeConfig | None = None,
+                         cache_key: str | None = None) -> tuple[str, socket.socket]:
     candidates: list[str | None] = list(interfaces) if interfaces else [None]
 
     # With more than one interface, measure latency/jitter with ICMP and connect through the
@@ -117,9 +120,10 @@ async def connect_racing(destination: tuple, interfaces: list[str],
     if (icmp_config is not None and len(candidates) > 1
             and isinstance(destination[0], ipaddress.IPv4Address)):
         destination_ip = str(destination[0])
+        key = cache_key if cache_key is not None else destination_ip
         try:
             best = await _measure_best_interface(
-                destination_ip, [iface for iface in candidates if iface is not None], icmp_config)
+                destination_ip, [iface for iface in candidates if iface is not None], icmp_config, key)
         except Exception as e:
             logging.info(f"ICMP interface measurement failed; racing all interfaces: {e}")
         else:
@@ -127,7 +131,7 @@ async def connect_racing(destination: tuple, interfaces: list[str],
                 return await _race_connect(destination, [best], ecmp_config)
             except Exception as e:
                 logging.info(f"Connecting via measured-best interface {best} failed; racing the rest: {e}")
-                _best_iface_cache.pop(destination_ip, None)  # stop recommending a path that won't connect
+                _best_iface_cache.pop(key, None)  # stop recommending a path that won't connect
                 candidates = [iface for iface in candidates if iface != best]
 
     return await _race_connect(destination, candidates, ecmp_config)
@@ -150,8 +154,9 @@ async def handle_forwarding(conn_id: int, cm: "ConnectionManager",
                             down_reader: asyncio.StreamReader, down_writer: asyncio.StreamWriter,
                             destination: tuple, interfaces: list[str],
                             icmp_config: "FindBestInterfaceConfig | None" = None,
-                            ecmp_config: EcmpProbeConfig | None = None):
-    iface, up_sock = await connect_racing(destination, interfaces, icmp_config, ecmp_config)
+                            ecmp_config: EcmpProbeConfig | None = None,
+                            cache_key: str | None = None):
+    iface, up_sock = await connect_racing(destination, interfaces, icmp_config, ecmp_config, cache_key)
     up_writer = DummyAsyncClosable()
     try:
         logging.info(f"[{conn_id:>4}] Connected via {iface} from {format_addr_port(*up_sock.getsockname())}")

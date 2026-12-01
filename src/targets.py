@@ -8,7 +8,7 @@ from utils.consts import NAT64_NETWORK
 from utils.interop.linux import TARGET_TYPE, TARGET_PORT_TYPE, TARGET_ADDRESS_TYPE
 from utils.interop.xivalex import load_definitions, OpcodeDefinition
 
-ROUTED_TARGET_TYPE = tuple[TARGET_ADDRESS_TYPE, list[TARGET_PORT_TYPE], list[str]]
+ROUTED_TARGET_TYPE = tuple[TARGET_ADDRESS_TYPE, list[TARGET_PORT_TYPE], list[str], str | None]
 
 
 def create_getaddrinfo_with_timeout(timeout: float):
@@ -40,8 +40,9 @@ def parse_ports(spec: str) -> list[TARGET_PORT_TYPE]:
 
 
 def parse_args_targets(routes: list[tuple[str, list[str]]], getaddrinfo) -> typing.Iterable[ROUTED_TARGET_TYPE]:
-    for target, interfaces in routes:
-        target = target.strip()
+    for raw_target, interfaces in routes:
+        target = raw_target.strip()
+        group_key = target
         ports: list[TARGET_PORT_TYPE]
         if target.startswith("["):
             if "]:" in target:
@@ -64,9 +65,9 @@ def parse_args_targets(routes: list[tuple[str, list[str]]], getaddrinfo) -> typi
             for family, _type, _proto, _canoname, (address, *_) in getaddrinfo(host, 0):
                 match family:
                     case socket.AF_INET:
-                        yield ipaddress.IPv4Network(f"{address}/{prefix_length}", False), ports, interfaces
+                        yield ipaddress.IPv4Network(f"{address}/{prefix_length}", False), ports, interfaces, group_key
                     case socket.AF_INET6:
-                        yield ipaddress.IPv6Network(f"{address}/{prefix_length}", False), ports, interfaces
+                        yield ipaddress.IPv6Network(f"{address}/{prefix_length}", False), ports, interfaces, group_key
             continue
 
         if "-" in target:
@@ -74,9 +75,9 @@ def parse_args_targets(routes: list[tuple[str, list[str]]], getaddrinfo) -> typi
                 ip1, ip2 = target.split("-", 1)
                 ip1 = ipaddress.ip_address(ip1)
                 if isinstance(ip1, ipaddress.IPv4Address):
-                    yield (ip1, ipaddress.IPv4Address(ip2)), ports, interfaces
+                    yield (ip1, ipaddress.IPv4Address(ip2)), ports, interfaces, group_key
                 elif isinstance(ip1, ipaddress.IPv6Address):
-                    yield (ip1, ipaddress.IPv6Address(ip2)), ports, interfaces
+                    yield (ip1, ipaddress.IPv6Address(ip2)), ports, interfaces, group_key
             except ValueError:
                 pass
             else:
@@ -85,9 +86,9 @@ def parse_args_targets(routes: list[tuple[str, list[str]]], getaddrinfo) -> typi
         for family, _type, _proto, _canoname, (address, *_) in getaddrinfo(target, 0):
             match family:
                 case socket.AF_INET:
-                    yield ipaddress.IPv4Network(address, False), ports, interfaces
+                    yield ipaddress.IPv4Network(address, False), ports, interfaces, group_key
                 case socket.AF_INET6:
-                    yield ipaddress.IPv6Network(address, False), ports, interfaces
+                    yield ipaddress.IPv6Network(address, False), ports, interfaces, group_key
 
 
 def parse_opcode_definitions(definitions: list[OpcodeDefinition]) -> typing.Iterable[TARGET_TYPE]:
@@ -123,16 +124,16 @@ def _port_matches(ports: typing.Iterable[TARGET_PORT_TYPE], port: int) -> bool:
 
 class UpstreamRouter:
     def __init__(self, routes: typing.Iterable[ROUTED_TARGET_TYPE], default_interfaces: list[str]):
-        self._routes = [(addr, list(ports), list(interfaces)) for addr, ports, interfaces in routes]
+        self._routes = [(addr, list(ports), list(interfaces), group_key) for addr, ports, interfaces, group_key in routes]
         self._default = list(default_interfaces)
 
-    def resolve(self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int) -> list[str]:
+    def resolve(self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int) -> tuple[list[str], str | None]:
         if isinstance(ip, ipaddress.IPv6Address) and ip in NAT64_NETWORK:
             ip = ipaddress.IPv4Address(int(ip) - int(NAT64_NETWORK.network_address))
-        for addr, ports, interfaces in self._routes:
+        for addr, ports, interfaces, group_key in self._routes:
             if _address_contains(addr, ip) and _port_matches(ports, port):
-                return interfaces
-        return self._default
+                return interfaces, group_key
+        return self._default, None
 
 
 def get_definitions(args: ArgumentTuple) -> list[OpcodeDefinition]:

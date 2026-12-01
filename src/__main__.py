@@ -47,12 +47,12 @@ def __main__() -> int:
         all_interfaces = args.all_interfaces()
         routed_targets = [
             *parse_args_targets(args.target_routes(), getaddrinfo),
-            *((addr, ports, all_interfaces) for addr, ports in parse_opcode_definitions(definitions)),
+            *((addr, ports, all_interfaces, str(addr)) for addr, ports in parse_opcode_definitions(definitions)),
         ]
 
         if len(routed_targets) == 0:
-            routed_targets.append((ipaddress.IPv4Network("0.0.0.0/0"), [None], all_interfaces))
-            routed_targets.append((ipaddress.IPv6Network("::/0"), [None], all_interfaces))
+            routed_targets.append((ipaddress.IPv4Network("0.0.0.0/0"), [None], all_interfaces, None))
+            routed_targets.append((ipaddress.IPv6Network("::/0"), [None], all_interfaces, None))
 
         upstream_router = UpstreamRouter(routed_targets, all_interfaces)
 
@@ -90,7 +90,7 @@ def __main__() -> int:
                 SubprocessFailedError.call_or_raise(f"ip link set {DUMMY_NET_NAME} up")
 
                 listeners = list(listener_from_address(*y) for y in get_listen_sockaddrs(args, getaddrinfo))
-                firewall_targets = [(addr, ports) for addr, ports, _ in routed_targets]
+                firewall_targets = [(addr, ports) for addr, ports, _, _ in routed_targets]
                 if any(x.family == socket.AF_INET6 for x in listeners):
                     firewall_targets.extend(generate_nat64_targets(firewall_targets))
                 firewall_targets = dedup_targets(firewall_targets)

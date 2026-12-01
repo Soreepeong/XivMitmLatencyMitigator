@@ -133,7 +133,7 @@ class ConnectionManager:
 
             if local_addr != up_addr:
                 logging.info(f"[{conn_id:>4}] " + format_addr_port_tuples(down_addr, local_addr, up_addr, sep=" > "))
-                interfaces = self._upstream_router.resolve(up_addr[0], up_addr[1])
+                interfaces, cache_key = self._upstream_router.resolve(up_addr[0], up_addr[1])
                 if definitions := [f for f in self._xivalex.definitions if f.is_applicable(*up_addr)]:
                     handler = ForwardingXivHandler(
                         conn_id, self,
@@ -141,10 +141,11 @@ class ConnectionManager:
                                          self._xivalex.measure_ping,
                                          self._xivalex.extra_delay,
                                          definitions))
-                    await handler.handle(reader, writer, up_addr, interfaces, self._icmp_config, self._ecmp_config)
+                    await handler.handle(reader, writer, up_addr, interfaces, self._icmp_config,
+                                         self._ecmp_config, cache_key)
                 else:
                     await handle_forwarding(conn_id, self, reader, writer, up_addr, interfaces,
-                                            self._icmp_config, self._ecmp_config)
+                                            self._icmp_config, self._ecmp_config, cache_key)
             elif self._enable_web:
                 logging.info(f"[{conn_id:>4}] " + format_addr_port_tuples(down_addr, up_addr, sep=" > "))
                 await handle_web_request(conn_id, self, reader, writer)

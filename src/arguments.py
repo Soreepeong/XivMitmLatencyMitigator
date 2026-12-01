@@ -200,9 +200,9 @@ def load_arguments() -> ArgumentTuple:
                         help="Log per-probe ICMP measurement details when choosing the best interface.")
     parser.add_argument("--icmp-cache-ttl", action="store", type=float,
                         dest="icmp_cache_ttl", default=defaults.icmp_cache_ttl,
-                        help="Seconds to cache the chosen best interface per destination IP, so a "
-                             "session's multiple connections to one server reuse a single measurement. "
-                             "0 disables caching.")
+                        help="Seconds to cache the chosen best interface per target group (or "
+                             "destination IP for unmatched targets), so connections to servers in "
+                             "the same target group reuse a single measurement. 0 disables caching.")
     parser.add_argument("--ecmp-probe-interface", action="append",
                         dest="cli_ecmp_probe_interfaces", default=[],
                         help="Enable parallel TCP source-port ECMP racing on the given interface or "

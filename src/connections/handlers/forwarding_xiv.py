@@ -152,8 +152,9 @@ class ForwardingXivHandler:
                      destination: tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, int, ...],
                      interfaces: list[str],
                      icmp_config: "FindBestInterfaceConfig | None" = None,
-                     ecmp_config: "EcmpProbeConfig | None" = None):
-        iface, up_sock = await connect_racing(destination, interfaces, icmp_config, ecmp_config)
+                     ecmp_config: "EcmpProbeConfig | None" = None,
+                     cache_key: str | None = None):
+        iface, up_sock = await connect_racing(destination, interfaces, icmp_config, ecmp_config, cache_key)
         logging.info(f"[{self._conn_id:>4}] Connected via {iface} from {format_addr_port(*up_sock.getsockname())}")
         up_reader, up_writer = await asyncio.open_connection(sock=up_sock)
         self._down_sock = down_writer.get_extra_info('socket')
