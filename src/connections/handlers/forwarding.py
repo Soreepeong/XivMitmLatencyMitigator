@@ -87,7 +87,7 @@ async def _measure_best_interface(destination_ip: str, interfaces: list[str],
             best = await find_best_interface(
                 destination_ip, interfaces,
                 num_attempts=icmp_config.num_attempts,
-                interval=icmp_config.interval,
+                timing=icmp_config.timing,
                 penalties=icmp_config.penalties,
                 debug=icmp_config.debug,
             )

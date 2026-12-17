@@ -3,7 +3,7 @@ import dataclasses
 import json
 import os
 
-from utils.icmp_race import EcmpProbeConfig, FindBestInterfaceConfig
+from utils.icmp_race import EcmpProbeConfig, FindBestInterfaceConfig, ProbeTiming
 
 
 @dataclasses.dataclass
@@ -23,6 +23,9 @@ class ArgumentTuple:
     icmp_attempts: int = 7
     icmp_interval_min: float = 0.1
     icmp_interval_max: float = 0.3
+    icmp_start_jitter: float = 0.05
+    icmp_warmup_timeout: float = 0.0
+    icmp_reply_timeout: float = 1.0
     icmp_penalties: list[str] = dataclasses.field(default_factory=list)
     icmp_debug: bool = False
     icmp_cache_ttl: float = 30.0
@@ -125,9 +128,20 @@ def build_icmp_config(args: ArgumentTuple) -> FindBestInterfaceConfig:
         if not sep or not pattern:
             raise ValueError(f"Invalid --icmp-penalty {item!r}; expected REGEX=MS, e.g. '^wg-.*=5'")
         penalties[pattern] = float(value)
+    for name in ("icmp_interval_min", "icmp_interval_max", "icmp_start_jitter", "icmp_warmup_timeout",
+                 "icmp_reply_timeout"):
+        if getattr(args, name) < 0:
+            raise ValueError(f"{name} cannot be negative.")
+    if args.icmp_interval_min > args.icmp_interval_max:
+        raise ValueError("icmp_interval_min cannot exceed icmp_interval_max.")
     return FindBestInterfaceConfig(
         num_attempts=args.icmp_attempts,
-        interval=(args.icmp_interval_min, args.icmp_interval_max),
+        timing=ProbeTiming(
+            interval=(args.icmp_interval_min, args.icmp_interval_max),
+            start_jitter=args.icmp_start_jitter,
+            warmup_timeout=args.icmp_warmup_timeout,
+            reply_timeout=args.icmp_reply_timeout,
+        ),
         penalties=penalties,
         debug=args.icmp_debug,
         cache_ttl=args.icmp_cache_ttl,
@@ -191,6 +205,19 @@ def load_arguments() -> ArgumentTuple:
     parser.add_argument("--icmp-interval-max", action="store", type=float,
                         dest="icmp_interval_max", default=defaults.icmp_interval_max,
                         help="Maximum delay in seconds between consecutive ICMP echo probes.")
+    parser.add_argument("--icmp-start-jitter", action="store", type=float,
+                        dest="icmp_start_jitter", default=defaults.icmp_start_jitter,
+                        help="Maximum random delay in seconds before an interface's first ICMP echo probe, "
+                             "so that interfaces do not send at the same instant.")
+    parser.add_argument("--icmp-warmup-timeout", action="store", type=float,
+                        dest="icmp_warmup_timeout", default=defaults.icmp_warmup_timeout,
+                        help="Seconds to wait for a discarded warm-up ICMP reply before measuring, for paths "
+                             "that set themselves up on first use (e.g. a WireGuard handshake). "
+                             "0 sends no warm-up probe.")
+    parser.add_argument("--icmp-reply-timeout", action="store", type=float,
+                        dest="icmp_reply_timeout", default=defaults.icmp_reply_timeout,
+                        help="Seconds to wait for outstanding ICMP replies after the last probe. "
+                             "The measurement ends early once all replies arrive.")
     parser.add_argument("--icmp-penalty", action="append", metavar="REGEX=MS",
                         dest="icmp_penalties", default=defaults.icmp_penalties,
                         help="Add a score penalty in milliseconds to interfaces whose name matches REGEX, "

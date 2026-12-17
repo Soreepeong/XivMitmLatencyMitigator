@@ -16,9 +16,24 @@ ICMP_CODE = 0
 
 
 @dataclasses.dataclass
+class ProbeTiming:
+    """Delays of one ICMP measurement, in seconds."""
+    interval: tuple[float, float] | float = (0.1, 0.3)
+    """Delay between consecutive probes; a (min, max) pair picks a random delay each time."""
+    start_jitter: float = 0.05
+    """Maximum random delay before the first probe, so that interfaces do not send at the same instant."""
+    warmup_timeout: float = 0.0
+    """How long to wait for a discarded warm-up reply before measuring. 0 sends no warm-up probe.
+
+    Useful for paths that set themselves up on first use, such as a WireGuard handshake."""
+    reply_timeout: float = 1.0
+    """How long to wait for outstanding replies after the last probe. Ends early once all replies arrive."""
+
+
+@dataclasses.dataclass
 class FindBestInterfaceConfig:
     num_attempts: int = 7
-    interval: tuple[float, float] | float = (0.1, 0.3)
+    timing: ProbeTiming = dataclasses.field(default_factory=ProbeTiming)
     penalties: dict[str, float] = dataclasses.field(default_factory=dict)
     debug: bool = False
     cache_ttl: float = 30.0
@@ -90,10 +105,11 @@ async def _send_and_listen(
         destination: str,
         packet_id: int,
         num_attempts: int,
-        interval: tuple[float, float] | float,
+        timing: ProbeTiming,
         debug: bool
 ) -> list:
     loop = asyncio.get_running_loop()
+    interval = timing.interval
     delays = []
     tx_times = {}
     expected_seqs = set()
@@ -133,14 +149,16 @@ async def _send_and_listen(
     listener_task = asyncio.create_task(listen_loop())
 
     try:
-        await asyncio.sleep(random.uniform(0.001, 0.05))
+        if timing.start_jitter > 0:
+            await asyncio.sleep(random.uniform(0, timing.start_jitter))
 
         # Warm-up: a first probe to trigger any one-time, on-demand path setup (notably a WireGuard
         # handshake) whose latency would otherwise be charged to the first real measurement. Its
         # reply is discarded; wait briefly for it so the path is established before measuring.
-        sock.sendto(_create_packet(packet_id, warmup_seq), (destination, 1))
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(warmed_up.wait(), timeout=1.0)
+        if timing.warmup_timeout > 0:
+            sock.sendto(_create_packet(packet_id, warmup_seq), (destination, 1))
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(warmed_up.wait(), timeout=timing.warmup_timeout)
 
         for i in range(num_attempts):
             seq = base_seq + i
@@ -157,7 +175,9 @@ async def _send_and_listen(
                     wait_time = interval
                 await asyncio.sleep(wait_time)
 
-        await asyncio.sleep(1.0)
+        # The listener ends by itself once every probe has been answered.
+        if timing.reply_timeout > 0:
+            await asyncio.wait({listener_task}, timeout=timing.reply_timeout)
 
     finally:
         listener_task.cancel()
@@ -170,7 +190,7 @@ async def find_best_interface(
         destination: str,
         interfaces: list[str],
         num_attempts: int = 7,
-        interval: tuple[float, float] | float = (0.1, 0.3),
+        timing: ProbeTiming | None = None,
         penalties: dict[str, float] | None = None,
         debug: bool = False
 ) -> str:
@@ -178,6 +198,9 @@ async def find_best_interface(
     sockets = {}
     tasks = {}
 
+    if timing is None:
+        timing = ProbeTiming()
+    interval = timing.interval
     if penalties is None:
         penalties = {}
 
@@ -206,7 +229,7 @@ async def find_best_interface(
 
         for iface, sock in sockets.items():
             tasks[iface] = asyncio.create_task(
-                _send_and_listen(sock, iface, target_ip, pid, num_attempts, interval, debug)
+                _send_and_listen(sock, iface, target_ip, pid, num_attempts, timing, debug)
             )
 
         results = await asyncio.gather(*tasks.values(), return_exceptions=True)
@@ -289,7 +312,7 @@ if __name__ == "__main__":
                 destination=target_host,
                 interfaces=detected_interfaces,
                 num_attempts=7,
-                interval=(0.1, 0.3),
+                timing=ProbeTiming(interval=(0.1, 0.3)),
                 penalties=INTERFACE_PENALTIES,
                 debug=True
             )
