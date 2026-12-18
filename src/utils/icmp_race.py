@@ -216,12 +216,20 @@ async def find_best_interface(
             # instead the process GID must fall within net.ipv4.ping_group_range (set by
             # --write-sysctl). The kernel assigns and demultiplexes the echo id per socket.
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode())
-            sock.setblocking(False)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, f"{iface}\0".encode())
+                sock.setblocking(False)
+            except OSError as e:
+                sock.close()
+                logging.warning(f"Skipping interface {iface} for ICMP probe: {e}")
+                continue
             sockets[iface] = sock
 
+        if not sockets:
+            raise RuntimeError("No usable network interfaces available for ICMP probe.")
+
         if debug:
-            logging.info(f"Monitoring target {destination} ({target_ip}) via {interfaces} concurrently...")
+            logging.info(f"Monitoring target {destination} ({target_ip}) via {list(sockets)} concurrently...")
             if isinstance(interval, tuple):
                 logging.info(f"Pacing randomized between {interval[0]}s and {interval[1]}s")
             else:
@@ -238,9 +246,13 @@ async def find_best_interface(
         for idx, iface in enumerate(tasks.keys()):
             delays = results[idx]
 
-            if isinstance(delays, Exception) or len(delays) < (num_attempts / 2):
+            if isinstance(delays, Exception):
                 if debug:
-                    logging.info(f"Interface {iface} excluded due to failures or heavy packet loss.")
+                    logging.info(f"Interface {iface} excluded due to error: {delays}")
+                continue
+            if len(delays) < (num_attempts / 2):
+                if debug:
+                    logging.info(f"Interface {iface} excluded due to heavy packet loss ({len(delays)}/{num_attempts} replies).")
                 continue
 
             mean = sum(delays) / len(delays)

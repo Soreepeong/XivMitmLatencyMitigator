@@ -73,13 +73,23 @@ _best_iface_cache: dict[str, tuple[str, float]] = {}
 _best_iface_inflight: dict[str, "asyncio.Task[str]"] = {}
 
 
+def _interface_exists(iface: str) -> bool:
+    try:
+        socket.if_nametoindex(iface)
+        return True
+    except OSError:
+        return False
+
+
 async def _measure_best_interface(destination_ip: str, interfaces: list[str],
                                   icmp_config: "FindBestInterfaceConfig",
                                   cache_key: str | None = None) -> str:
     key = cache_key if cache_key is not None else destination_ip
     cached = _best_iface_cache.get(key)
     if cached is not None and cached[1] > time.monotonic():
-        return cached[0]
+        if cached[0] in interfaces:
+            return cached[0]
+        _best_iface_cache.pop(key, None)
 
     task = _best_iface_inflight.get(key)
     if task is None:
@@ -112,7 +122,21 @@ async def connect_racing(destination: tuple, interfaces: list[str],
                          icmp_config: "FindBestInterfaceConfig | None" = None,
                          ecmp_config: EcmpProbeConfig | None = None,
                          cache_key: str | None = None) -> tuple[str, socket.socket]:
-    candidates: list[str | None] = list(interfaces) if interfaces else [None]
+    if interfaces:
+        available = [iface for iface in interfaces if _interface_exists(iface)]
+        missing = [iface for iface in interfaces if iface not in available]
+        if missing:
+            logging.warning(f"Skipping missing upstream interface(s): {', '.join(missing)}")
+        if available:
+            candidates: list[str | None] = list(available)
+        else:
+            logging.warning(
+                f"None of the configured upstream interfaces ({', '.join(interfaces)}) exist; "
+                f"falling back to default route"
+            )
+            candidates = [None]
+    else:
+        candidates = [None]
 
     # With more than one interface, measure latency/jitter with ICMP and connect through the
     # best one, racing the rest only as a fallback. Skip the probe for 0/1 interface (nothing to

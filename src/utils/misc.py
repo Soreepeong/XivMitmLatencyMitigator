@@ -53,7 +53,11 @@ def format_addr_port(addr: ipaddress.IPv4Address | ipaddress.IPv6Address | str, 
         return f"{addr}:{port}"
     elif isinstance(addr, ipaddress.IPv6Address):
         if len(rest) >= 2 and rest[1] != 0:
-            return f"[{addr}%{socket.if_indextoname(rest[1])}]:{port}"
+            try:
+                scope = socket.if_indextoname(rest[1])
+            except OSError:
+                scope = str(rest[1])
+            return f"[{addr}%{scope}]:{port}"
         else:
             return f"[{addr}]:{port}"
     else:
