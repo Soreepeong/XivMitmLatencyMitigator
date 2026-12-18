@@ -21,9 +21,19 @@ def get_all_local_addresses(devname: str = None):
         res, _ = proc.communicate()
         SubprocessFailedError.raise_if_nonzero(proc.returncode)
         for x in res.splitlines():
-            if "inet" in x:
-                addr, prefix = x.strip().split(" ", 2)[1].split("/", 1)
-                yield ipaddress.ip_address(addr), prefix
+            parts = x.strip().split()
+            if len(parts) < 2 or parts[0] not in ("inet", "inet6"):
+                continue
+            if "/" in parts[1]:
+                addr, prefix = parts[1].split("/", 1)
+                ip = ipaddress.ip_address(addr)
+            elif len(parts) >= 4 and parts[2] == "peer" and "/" in parts[3]:
+                ip = ipaddress.ip_address(parts[1])
+                prefix = parts[3].split("/", 1)[1]
+            else:
+                ip = ipaddress.ip_address(parts[1])
+                prefix = str(ip.max_prefixlen)
+            yield ip, prefix
 
 
 def clear_if_addrs(if_name: str):
